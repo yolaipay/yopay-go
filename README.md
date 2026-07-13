@@ -192,12 +192,18 @@ func notifyHandler(client *yopay.Client) http.HandlerFunc {
             return
         }
 
-        w.WriteHeader(http.StatusNoContent)
-    }
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0}`))
+	}
 }
 ```
 
 `path` 参数必须传商户服务实际收到的通知路径，例如 `/pay/notify`，不能传 YoPay Open API 路径。通知 body 必须使用 HTTP 原始 body 字节参与验签，不要先格式化 JSON。
+
+验签、解密和商户本地幂等处理成功后，回执必须是 HTTP `200 OK` 且 body 为 JSON 对象数值 `{"code":0}`。HTTP `204`、其他 2xx、空 body、非 JSON、JSON 非对象、缺少 `code`、`null`、字符串 `"0"` 或非零 `code` 都会被 YoPay 判定为未确认并重推。
+
+平台最多自动投递 10 次，首次投递也计入；每次投递最长等待 60 秒。重试间隔依次为 1 分钟、2 分钟、10 分钟、30 分钟、1 小时、2 小时、4 小时、6 小时、10 小时。连续未收到成功回执后，平台会停止自动重试并将通知记录标记为失败，商户可在商户后台发起重发。SDK 不替商户处理重复通知，业务仍应以 `trade_no + notify_type` 幂等。
 
 ## 示例
 

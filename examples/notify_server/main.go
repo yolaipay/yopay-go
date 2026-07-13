@@ -45,7 +45,9 @@ func main() {
 			http.Error(w, "invalid notify", http.StatusBadRequest)
 			return
 		}
-		w.WriteHeader(http.StatusNoContent)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0}`))
 	})
 
 	fmt.Printf("listening on %s path=%s\n", *addr, *path)

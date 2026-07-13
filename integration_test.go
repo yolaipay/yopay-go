@@ -149,7 +149,9 @@ func verifyNotifyMockServer(t *testing.T, client *Client, merchantPrivateKey str
 			http.Error(w, "unexpected notify payload", http.StatusBadRequest)
 			return
 		}
-		w.WriteHeader(http.StatusNoContent)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0}`))
 	}))
 	defer server.Close()
 
@@ -173,9 +175,16 @@ func verifyNotifyMockServer(t *testing.T, client *Client, merchantPrivateKey str
 		t.Fatalf("post mock notify failed: %v", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
+	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
 		t.Fatalf("mock notify status=%d body=%s", resp.StatusCode, respBody)
+	}
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read mock notify response failed: %v", err)
+	}
+	if string(respBody) != `{"code":0}` {
+		t.Fatalf("mock notify acknowledgement body=%s", respBody)
 	}
 }
 
