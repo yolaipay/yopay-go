@@ -21,6 +21,7 @@ type HTTPError struct {
 	StatusCode int
 	Body       string
 	RequestID  string
+	Cause      error
 }
 
 func (e HTTPError) Error() string {
@@ -28,6 +29,12 @@ func (e HTTPError) Error() string {
 		return fmt.Sprintf("yopay http error: status=%d", e.StatusCode)
 	}
 	return fmt.Sprintf("yopay http error: status=%d request_id=%s", e.StatusCode, e.RequestID)
+}
+
+// Unwrap exposes the original transport failure when the HTTP request could
+// not be completed.
+func (e HTTPError) Unwrap() error {
+	return e.Cause
 }
 
 // SignatureError represents request or response signature errors.

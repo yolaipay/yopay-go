@@ -25,6 +25,7 @@ type protocolVector struct {
 	MchID            string            `json:"mch_id"`
 	Timestamp        string            `json:"timestamp"`
 	Nonce            string            `json:"nonce"`
+	RequestID        string            `json:"request_id"`
 	SecretKey        string            `json:"secret_key"`
 	JSONPayload      json.RawMessage   `json:"json_payload"`
 	Query            map[string]string `json:"query"`
@@ -58,7 +59,7 @@ func TestProtocolVector(t *testing.T) {
 			if got := PayloadDigest(canonical); got != vector.PayloadDigest {
 				t.Fatalf("payload digest=%s, want %s", got, vector.PayloadDigest)
 			}
-			signText := BuildSignText(vector.Method, vector.Path, vector.MchID, vector.Timestamp, vector.Nonce, canonical)
+			signText := BuildSignText(vector.Method, vector.Path, vector.MchID, vector.Timestamp, vector.Nonce, vector.RequestID, canonical)
 			if signText != vector.SignText {
 				t.Fatalf("sign text=%q, want %q", signText, vector.SignText)
 			}
@@ -89,6 +90,20 @@ func TestCanonicalJSON(t *testing.T) {
 	if err != nil || string(got) != `{}` {
 		t.Fatalf("CanonicalJSON(nil)=%s err=%v", got, err)
 	}
+	for _, value := range []string{`{"a":1}{"b":2}`, `{"a":1} trailing`} {
+		if _, err := CanonicalJSON([]byte(value)); err == nil {
+			t.Fatalf("CanonicalJSON must reject trailing data: %q", value)
+		}
+	}
+	for _, value := range []string{"\u2003", "{\"a\":1}\u2003"} {
+		if _, err := CanonicalJSON([]byte(value)); err == nil {
+			t.Fatalf("CanonicalJSON must reject non-JSON whitespace: %q", value)
+		}
+	}
+	got, err = CanonicalJSON([]byte(`{"😀":2,"":1}`))
+	if err != nil || string(got) != `{"":1,"😀":2}` {
+		t.Fatalf("CanonicalJSON non-BMP ordering=%s err=%v", got, err)
+	}
 }
 
 func TestCanonicalQuery(t *testing.T) {
@@ -109,9 +124,9 @@ func TestCanonicalQuery(t *testing.T) {
 
 func TestSign(t *testing.T) {
 	payload := []byte(`{"a":1}`)
-	signText := BuildSignText("post", " /api/v1/open/pay/order ", " MR001 ", " 1783000000 ", " nonce ", payload)
+	signText := BuildSignText("post", " /api/v1/open/pay/order ", " MR001 ", " 1783000000 ", " nonce ", "request-001", payload)
 	parts := strings.Split(signText, "\n")
-	if len(parts) != 6 || parts[0] != "POST" || parts[1] != "/api/v1/open/pay/order" || parts[2] != "MR001" {
+	if len(parts) != 7 || parts[0] != "POST" || parts[1] != "/api/v1/open/pay/order" || parts[2] != "MR001" || parts[5] != "request-001" {
 		t.Fatalf("unexpected sign text: %q", signText)
 	}
 	signature := SignHMACSHA256(" secret ", signText)
@@ -197,6 +212,21 @@ func TestEnvelopeRejectsWrongKeyAndTampering(t *testing.T) {
 	tampered.EncryptedKey = base64.StdEncoding.EncodeToString(rawEncryptedKey)
 	if _, err := DecryptEnvelope(privatePEM, tampered); err == nil {
 		t.Fatalf("DecryptEnvelope should reject tampered encrypted_key")
+	}
+}
+
+func TestEnvelopeAcceptsProtocolMinimumEmptyPlaintext(t *testing.T) {
+	privatePEM, publicPEM := generateRSAKeyPairPEM(t)
+	envelope, err := EncryptEnvelope(publicPEM, nil)
+	if err != nil {
+		t.Fatalf("EncryptEnvelope failed: %v", err)
+	}
+	plain, err := DecryptEnvelope(privatePEM, *envelope)
+	if err != nil {
+		t.Fatalf("DecryptEnvelope failed: %v", err)
+	}
+	if len(plain) != 0 {
+		t.Fatalf("empty plaintext=%q", plain)
 	}
 }
 

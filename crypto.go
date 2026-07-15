@@ -50,7 +50,7 @@ func CanonicalJSON(value any) ([]byte, error) {
 }
 
 func canonicalizeJSONBytes(data []byte) ([]byte, error) {
-	data = bytes.TrimSpace(data)
+	data = trimJSONWhitespace(data)
 	if len(data) == 0 {
 		return []byte("{}"), nil
 	}
@@ -60,7 +60,33 @@ func canonicalizeJSONBytes(data []byte) ([]byte, error) {
 	if err := decoder.Decode(&value); err != nil {
 		return nil, err
 	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return nil, fmt.Errorf("invalid trailing JSON data")
+		}
+		return nil, err
+	}
 	return marshalCanonicalJSON(value)
+}
+
+// trimJSONWhitespace intentionally accepts only the four whitespace bytes
+// defined by JSON (SP, TAB, CR, LF), not every Unicode space recognized by
+// strings or bytes helpers.
+func trimJSONWhitespace(data []byte) []byte {
+	start := 0
+	for start < len(data) && isJSONWhitespace(data[start]) {
+		start++
+	}
+	end := len(data)
+	for end > start && isJSONWhitespace(data[end-1]) {
+		end--
+	}
+	return data[start:end]
+}
+
+func isJSONWhitespace(value byte) bool {
+	return value == ' ' || value == '\t' || value == '\r' || value == '\n'
 }
 
 func marshalCanonicalJSON(value any) ([]byte, error) {
@@ -151,14 +177,17 @@ func PayloadDigest(canonicalPayload []byte) string {
 	return hex.EncodeToString(digest[:])
 }
 
-// BuildSignText returns the fixed 6-line Open API sign text.
-func BuildSignText(method, path, mchID, timestamp, nonce string, canonicalPayload []byte) string {
+// BuildSignText returns the fixed 7-line sign text used for Open API requests,
+// successful responses, and merchant notifications. Signing X-Request-Id
+// binds a response to the request that initiated it.
+func BuildSignText(method, path, mchID, timestamp, nonce, requestID string, canonicalPayload []byte) string {
 	return strings.Join([]string{
 		strings.ToUpper(strings.TrimSpace(method)),
 		strings.TrimSpace(path),
 		strings.TrimSpace(mchID),
 		strings.TrimSpace(timestamp),
 		strings.TrimSpace(nonce),
+		strings.TrimSpace(requestID),
 		PayloadDigest(canonicalPayload),
 	}, "\n")
 }
@@ -250,7 +279,7 @@ func decryptAESGCM(contentKey []byte, payload []byte) ([]byte, error) {
 	if len(contentKey) != 32 {
 		return nil, fmt.Errorf("content key must be 32 bytes")
 	}
-	if len(payload) <= aesGCMNonceSize {
+	if len(payload) < aesGCMNonceSize+16 {
 		return nil, fmt.Errorf("biz_content too short")
 	}
 	block, err := aes.NewCipher(contentKey)

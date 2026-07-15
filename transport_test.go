@@ -2,11 +2,14 @@ package yopay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -194,6 +197,68 @@ func TestTransportRejectsInvalidBaseURLAndQueryInPath(t *testing.T) {
 	if _, err := client.doSignedRequest(context.Background(), http.MethodGet, "/pay/query?a=1", nil, nil, ""); err == nil {
 		t.Fatalf("expected query in path error")
 	}
+
+	for _, baseURL := range []string{
+		"ftp://api.example.test",
+		"https://user:pass@api.example.test",
+		"https://api.example.test/base",
+		"https://api.example.test?debug=1",
+		"https://api.example.test#fragment",
+	} {
+		if _, err := NewClient(Config{BaseURL: baseURL, MchID: "MR", SecretKey: "key"}); err == nil {
+			t.Fatalf("expected invalid base url %q", baseURL)
+		}
+	}
+
+	client = newTransportTestClient(t, nil)
+	for _, value := range []string{"/pay/../query", "/pay/query#fragment"} {
+		if _, err := client.doSignedRequest(context.Background(), http.MethodGet, value, nil, nil, ""); err == nil {
+			t.Fatalf("expected invalid relative path %q", value)
+		}
+	}
+	client.config.OpenAPIPrefix = "/api/../open"
+	if _, err := client.doSignedRequest(context.Background(), http.MethodGet, "/pay/query", nil, nil, ""); err == nil {
+		t.Fatal("expected invalid open api prefix")
+	}
+}
+
+func TestDefaultHTTPClientDoesNotFollowRedirects(t *testing.T) {
+	var redirected atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		redirected.Add(1)
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	client, err := NewClient(Config{BaseURL: redirector.URL, MchID: "MR", SecretKey: "key"})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	_, err = client.doSignedRequest(context.Background(), http.MethodGet, "/pay/query", nil, nil, "redirect-request")
+	if err == nil {
+		t.Fatal("expected redirect response to be rejected")
+	}
+	var httpErr HTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusTemporaryRedirect {
+		t.Fatalf("unexpected redirect error: %#v", err)
+	}
+	if redirected.Load() != 0 {
+		t.Fatal("signed request headers must not be sent to a redirect target")
+	}
+}
+
+func TestTransportNetworkFailureUsesHTTPError(t *testing.T) {
+	client := newTransportTestClient(t, nil)
+	boom := errors.New("network unavailable")
+	client.config.HTTPClient = &mockHTTPDoer{err: boom}
+	_, err := client.doSignedRequest(context.Background(), http.MethodGet, "/pay/query", nil, nil, "request-test")
+	var httpErr HTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != 0 || !errors.Is(err, boom) {
+		t.Fatalf("unexpected network error: %#v", err)
+	}
 }
 
 func newTransportTestClient(t *testing.T, check func(*http.Request)) *Client {
@@ -221,7 +286,7 @@ func assertSignedHeaders(t *testing.T, req *http.Request, method, signPath, time
 	if req.Header.Get(headerTimestamp) != timestamp || req.Header.Get(headerNonce) != nonce || req.Header.Get(headerRequestID) != requestID {
 		t.Fatalf("unexpected signing headers: %v", req.Header)
 	}
-	signText := BuildSignText(method, signPath, "MR20260703000001", timestamp, nonce, canonicalPayload)
+	signText := BuildSignText(method, signPath, "MR20260703000001", timestamp, nonce, requestID, canonicalPayload)
 	wantSignature := SignHMACSHA256("test-signing-key-001", signText)
 	if req.Header.Get(headerSignature) != wantSignature {
 		t.Fatalf("signature=%s, want %s signText=%q", req.Header.Get(headerSignature), wantSignature, signText)

@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -31,11 +30,12 @@ type HTTPDoer interface {
 }
 
 type transportResponse struct {
-	StatusCode int
-	Header     http.Header
-	Body       []byte
-	RequestID  string
-	SignPath   string
+	StatusCode        int
+	Header            http.Header
+	Body              []byte
+	RequestID         string
+	ExpectedRequestID string
+	SignPath          string
 }
 
 func (c *Client) doSignedRequest(ctx context.Context, method, relativePath string, query url.Values, body []byte, requestID string) (*transportResponse, error) {
@@ -59,7 +59,7 @@ func (c *Client) doSignedRequest(ctx context.Context, method, relativePath strin
 	timestamp := strconv.FormatInt(c.now().Unix(), 10)
 	nonce := c.nonceGenerator()
 	canonicalPayload := canonicalPayloadForMethod(method, query, body)
-	signText := BuildSignText(method, signPath, c.config.MchID, timestamp, nonce, canonicalPayload)
+	signText := BuildSignText(method, signPath, c.config.MchID, timestamp, nonce, requestID, canonicalPayload)
 	signature := SignHMACSHA256(c.config.SecretKey, signText)
 
 	var bodyReader io.Reader
@@ -85,18 +85,19 @@ func (c *Client) doSignedRequest(ctx context.Context, method, relativePath strin
 	resp, err := c.config.HTTPClient.Do(req)
 	if err != nil {
 		c.logWarn(ctx, "yopay request failed method=%s path=%s request_id=%s cost_ms=%d", method, signPath, requestID, time.Since(started).Milliseconds())
-		return nil, err
+		return nil, HTTPError{StatusCode: 0, RequestID: requestID, Cause: err}
 	}
 	defer resp.Body.Close()
 
 	respBody, readErr := readResponseBody(resp.Body, c.maxResponseBodyBytes)
 	respRequestID := firstNonEmpty(resp.Header.Get(headerRequestID), requestID)
 	transportResp := &transportResponse{
-		StatusCode: resp.StatusCode,
-		Header:     resp.Header.Clone(),
-		Body:       respBody,
-		RequestID:  respRequestID,
-		SignPath:   signPath,
+		StatusCode:        resp.StatusCode,
+		Header:            resp.Header.Clone(),
+		Body:              respBody,
+		RequestID:         respRequestID,
+		ExpectedRequestID: requestID,
+		SignPath:          signPath,
 	}
 	if readErr != nil {
 		return transportResp, HTTPError{StatusCode: resp.StatusCode, Body: string(respBody), RequestID: respRequestID}
@@ -109,17 +110,24 @@ func (c *Client) doSignedRequest(ctx context.Context, method, relativePath strin
 }
 
 func (c *Client) buildEndpoint(relativePath string, query url.Values) (*url.URL, string, error) {
-	base, err := url.Parse(strings.TrimRight(c.config.BaseURL, "/"))
-	if err != nil || base.Scheme == "" || base.Host == "" {
-		return nil, "", ConfigError{Message: "base url must include scheme and host"}
+	if err := validateBaseURL(c.config.BaseURL); err != nil {
+		return nil, "", ConfigError{Message: err.Error()}
 	}
-	if strings.Contains(relativePath, "?") {
-		return nil, "", ConfigError{Message: "relative path must not include query"}
+	if err := validateOpenAPIPathPrefix(c.config.OpenAPIPrefix); err != nil {
+		return nil, "", ConfigError{Message: err.Error()}
+	}
+	if err := validateRelativePath(relativePath); err != nil {
+		return nil, "", ConfigError{Message: err.Error()}
+	}
+	base, err := url.Parse(strings.TrimRight(c.config.BaseURL, "/"))
+	if err != nil {
+		return nil, "", ConfigError{Message: "base url is invalid"}
 	}
 	relativePath = normalizeRelativePath(relativePath)
 	signPath := joinOpenAPIPath(c.config.OpenAPIPrefix, relativePath)
 	endpoint := *base
-	endpoint.Path = singleJoiningSlash(base.EscapedPath(), signPath)
+	endpoint.Path = signPath
+	endpoint.RawPath = ""
 	if len(query) > 0 {
 		endpoint.RawQuery = query.Encode()
 	}
@@ -138,13 +146,16 @@ func canonicalPayloadForMethod(method string, query url.Values, body []byte) []b
 
 func normalizeRelativePath(relativePath string) string {
 	relativePath = strings.TrimSpace(relativePath)
-	if relativePath == "" || relativePath == "/" {
-		return "/"
-	}
 	if !strings.HasPrefix(relativePath, "/") {
 		relativePath = "/" + relativePath
 	}
-	return path.Clean(relativePath)
+	parts := make([]string, 0)
+	for _, part := range strings.Split(relativePath, "/") {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return "/" + strings.Join(parts, "/")
 }
 
 func joinOpenAPIPath(prefix, relativePath string) string {
@@ -154,21 +165,6 @@ func joinOpenAPIPath(prefix, relativePath string) string {
 		return relativePath
 	}
 	return prefix + relativePath
-}
-
-func singleJoiningSlash(left, right string) string {
-	left = strings.TrimRight(left, "/")
-	if left == "" {
-		left = "/"
-	}
-	right = strings.TrimLeft(right, "/")
-	if right == "" {
-		return left
-	}
-	if left == "/" {
-		return "/" + right
-	}
-	return left + "/" + right
 }
 
 func readResponseBody(body io.Reader, maxBytes int64) ([]byte, error) {
@@ -183,6 +179,50 @@ func readResponseBody(body io.Reader, maxBytes int64) ([]byte, error) {
 		return data[:maxBytes], fmt.Errorf("response body exceeds %d bytes", maxBytes)
 	}
 	return data, nil
+}
+
+func validateBaseURL(raw string) error {
+	value := strings.TrimSpace(raw)
+	parsed, err := url.Parse(value)
+	if err != nil || parsed == nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return fmt.Errorf("base url must include an http or https scheme and host")
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("base url must not include credentials, query, or fragment")
+	}
+	if parsed.Path != "" && parsed.Path != "/" {
+		return fmt.Errorf("base url must not include a path")
+	}
+	return nil
+}
+
+func validateOpenAPIPathPrefix(prefix string) error {
+	prefix = strings.TrimSpace(prefix)
+	if strings.Contains(prefix, "?") || strings.Contains(prefix, "#") {
+		return fmt.Errorf("open api prefix must not include query or fragment")
+	}
+	for _, segment := range strings.Split(prefix, "/") {
+		if segment == ".." {
+			return fmt.Errorf("open api prefix must not contain parent segments")
+		}
+	}
+	return nil
+}
+
+func validateRelativePath(relativePath string) error {
+	relativePath = strings.TrimSpace(relativePath)
+	if relativePath == "" || relativePath == "/" {
+		return fmt.Errorf("relative path must be a non-empty path")
+	}
+	if strings.Contains(relativePath, "?") || strings.Contains(relativePath, "#") {
+		return fmt.Errorf("relative path must not include query or fragment")
+	}
+	for _, segment := range strings.Split(relativePath, "/") {
+		if segment == ".." {
+			return fmt.Errorf("relative path must not contain parent segments")
+		}
+	}
+	return nil
 }
 
 func generateNonce() string {

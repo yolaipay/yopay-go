@@ -24,6 +24,12 @@ func NewClient(config Config) (*Client, error) {
 	if config.BaseURL == "" {
 		return nil, ConfigError{Message: "base url is required"}
 	}
+	if err := validateBaseURL(config.BaseURL); err != nil {
+		return nil, ConfigError{Message: err.Error()}
+	}
+	if err := validateOpenAPIPathPrefix(config.OpenAPIPrefix); err != nil {
+		return nil, ConfigError{Message: err.Error()}
+	}
 	if config.MchID == "" {
 		return nil, ConfigError{Message: "mch id is required"}
 	}
@@ -256,16 +262,27 @@ func (c *Client) verifyResponseSignature(method string, resp *transportResponse)
 	timestamp := strings.TrimSpace(resp.Header.Get(headerTimestamp))
 	nonce := strings.TrimSpace(resp.Header.Get(headerNonce))
 	signature := strings.TrimSpace(resp.Header.Get(headerSignature))
-	if timestamp == "" || nonce == "" || signature == "" {
+	responseRequestID := strings.TrimSpace(resp.Header.Get(headerRequestID))
+	mchID := strings.TrimSpace(resp.Header.Get(headerMchID))
+	if timestamp == "" || nonce == "" || signature == "" || responseRequestID == "" || mchID == "" {
 		return SignatureError{Message: "response signature headers are required", RequestID: resp.RequestID}
+	}
+	if mchID != c.config.MchID {
+		return SignatureError{Message: "response merchant id does not match client configuration", RequestID: resp.RequestID}
+	}
+	if responseRequestID != resp.ExpectedRequestID {
+		return SignatureError{Message: "response request id does not match the request", RequestID: resp.RequestID}
 	}
 	canonicalBody, err := CanonicalJSON(resp.Body)
 	if err != nil {
 		return SignatureError{Message: "response body is not canonical json", RequestID: resp.RequestID}
 	}
-	signText := BuildSignText(method, resp.SignPath, c.config.MchID, timestamp, nonce, canonicalBody)
+	signText := BuildSignText(method, resp.SignPath, c.config.MchID, timestamp, nonce, responseRequestID, canonicalBody)
 	if !VerifyHMACSHA256(c.config.SecretKey, signText, signature) {
 		return SignatureError{Message: "response signature verification failed", RequestID: resp.RequestID}
+	}
+	if err := c.validateAndClaimProtocolNonce("response", timestamp, nonce, resp.RequestID); err != nil {
+		return err
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestVerifyAndDecryptNotify(t *testing.T) {
@@ -90,6 +91,31 @@ func TestVerifyAndDecryptNotifyUsesRealPath(t *testing.T) {
 	}
 }
 
+func TestVerifyAndDecryptNotifyRejectsWrongMerchantReplayAndExpiredTimestamp(t *testing.T) {
+	merchantPrivate, merchantPublic := generateRSAKeyPairPEM(t)
+	client := newNotifyTestClient(t, merchantPrivate)
+	body, headers := buildNotifyRequest(t, merchantPublic, "/merchant/pay/notify", PayNotify{TradeNo: "T-NOTIFY"}, "1783000100", "notify-nonce")
+
+	wrongMerchant := headers.Clone()
+	wrongMerchant.Set(headerMchID, "MR-WRONG")
+	if err := client.VerifyAndDecryptNotify("/merchant/pay/notify", wrongMerchant, body, &PayNotify{}); err == nil {
+		t.Fatal("expected wrong merchant id to be rejected")
+	}
+
+	var out PayNotify
+	if err := client.VerifyAndDecryptNotify("/merchant/pay/notify", headers, body, &out); err != nil {
+		t.Fatalf("first notify verification failed: %v", err)
+	}
+	if err := client.VerifyAndDecryptNotify("/merchant/pay/notify", headers, body, &PayNotify{}); err == nil {
+		t.Fatal("expected replayed notify nonce to be rejected")
+	}
+
+	staleBody, staleHeaders := buildNotifyRequest(t, merchantPublic, "/merchant/pay/notify", PayNotify{TradeNo: "T-STALE"}, "1782999000", "stale-nonce")
+	if err := client.VerifyAndDecryptNotify("/merchant/pay/notify", staleHeaders, staleBody, &PayNotify{}); err == nil {
+		t.Fatal("expected stale notify timestamp to be rejected")
+	}
+}
+
 func newNotifyTestClient(t *testing.T, merchantPrivateKey string) *Client {
 	t.Helper()
 	client, err := NewClient(Config{
@@ -101,6 +127,7 @@ func newNotifyTestClient(t *testing.T, merchantPrivateKey string) *Client {
 	if err != nil {
 		t.Fatalf("NewClient failed: %v", err)
 	}
+	client.now = func() time.Time { return time.Unix(1783000100, 0) }
 	return client
 }
 
@@ -118,7 +145,7 @@ func buildNotifyRequest(t *testing.T, merchantPublicKey string, path string, pay
 	if err != nil {
 		t.Fatalf("canonical notify body failed: %v", err)
 	}
-	signText := BuildSignText(http.MethodPost, path, "MR20260703000001", timestamp, nonce, body)
+	signText := BuildSignText(http.MethodPost, path, "MR20260703000001", timestamp, nonce, "notify-request", body)
 	headers := http.Header{}
 	headers.Set(headerMchID, "MR20260703000001")
 	headers.Set(headerTimestamp, timestamp)

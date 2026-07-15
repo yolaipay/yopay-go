@@ -94,6 +94,49 @@ func TestDecryptPostResponseRejectsBadSignature(t *testing.T) {
 	}
 }
 
+func TestDecryptPostResponseRejectsMismatchedRequestReplayAndExpiredHeaders(t *testing.T) {
+	_, platformPublic := generateRSAKeyPairPEM(t)
+	merchantPrivate, merchantPublic := generateRSAKeyPairPEM(t)
+	client := newPostTestClient(t, platformPublic, merchantPrivate, nil, func(req *http.Request) *http.Response {
+		return encryptedPostResponse(t, req.URL.Path, "wrong-request", merchantPublic, map[string]any{"ok": true}, "1783000002", "resp-nonce")
+	})
+	var out map[string]any
+	if err := client.EncryptPost(context.Background(), "/pay/close", map[string]string{"trade_no": "2607"}, &out); err == nil {
+		t.Fatal("expected mismatched response request id to be rejected")
+	}
+
+	client = newPostTestClient(t, platformPublic, merchantPrivate, nil, func(req *http.Request) *http.Response {
+		return encryptedPostResponse(t, req.URL.Path, "generated-request", merchantPublic, map[string]any{"ok": true}, "1783000002", "replay-nonce")
+	})
+	if err := client.EncryptPost(context.Background(), "/pay/close", map[string]string{"trade_no": "2607"}, &out); err != nil {
+		t.Fatalf("first response failed: %v", err)
+	}
+	if err := client.EncryptPost(context.Background(), "/pay/close", map[string]string{"trade_no": "2608"}, &out); err == nil {
+		t.Fatal("expected replayed response nonce to be rejected")
+	}
+
+	client = newPostTestClient(t, platformPublic, merchantPrivate, nil, func(req *http.Request) *http.Response {
+		return encryptedPostResponse(t, req.URL.Path, "generated-request", merchantPublic, map[string]any{"ok": true}, "1782999000", "stale-nonce")
+	})
+	if err := client.EncryptPost(context.Background(), "/pay/close", map[string]string{"trade_no": "2607"}, &out); err == nil {
+		t.Fatal("expected stale response timestamp to be rejected")
+	}
+}
+
+func TestDecryptPostResponseRejectsWrongMerchantID(t *testing.T) {
+	_, platformPublic := generateRSAKeyPairPEM(t)
+	merchantPrivate, merchantPublic := generateRSAKeyPairPEM(t)
+	client := newPostTestClient(t, platformPublic, merchantPrivate, nil, func(req *http.Request) *http.Response {
+		resp := encryptedPostResponse(t, req.URL.Path, "generated-request", merchantPublic, map[string]any{"ok": true}, "1783000002", "merchant-nonce")
+		resp.Header.Set(headerMchID, "MR-WRONG")
+		return resp
+	})
+	var out map[string]any
+	if err := client.EncryptPost(context.Background(), "/pay/close", map[string]string{"trade_no": "2607"}, &out); err == nil {
+		t.Fatal("expected wrong response merchant id to be rejected")
+	}
+}
+
 func TestDecryptPostResponseRejectsWrongPrivateKey(t *testing.T) {
 	_, platformPublic := generateRSAKeyPairPEM(t)
 	wrongMerchantPrivate, _ := generateRSAKeyPairPEM(t)
@@ -558,11 +601,12 @@ func encryptedPostResponse(t *testing.T, path string, requestID string, merchant
 	if err != nil {
 		t.Fatalf("canonical response body failed: %v", err)
 	}
-	signText := BuildSignText(http.MethodPost, path, "MR20260703000001", timestamp, nonce, body)
+	signText := BuildSignText(http.MethodPost, path, "MR20260703000001", timestamp, nonce, requestID, body)
 	signature := SignHMACSHA256("test-signing-key-001", signText)
 	return &http.Response{
 		StatusCode: http.StatusOK,
 		Header: http.Header{
+			headerMchID:     []string{"MR20260703000001"},
 			headerTimestamp: []string{timestamp},
 			headerNonce:     []string{nonce},
 			headerSignature: []string{signature},

@@ -42,6 +42,10 @@ client, err := yopay.NewClient(yopay.Config{
 
 SDK 会发送 `X-Mch-Id`、`X-Timestamp`、`X-Nonce`、`X-Signature`、`X-Request-Id`。SDK 不发送 `X-Access-Key` 或 `X-Secret-Key`。
 
+这些字段使用固定七行签名：`METHOD`、`PATH`、`MCH_ID`、`TIMESTAMP`、`NONCE`、`REQUEST_ID`、`PAYLOAD_DIGEST`。POST 成功响应和商户通知都会校验商户号、请求 ID、±5 分钟时间窗、nonce 防重放和签名；POST 响应的 `X-Request-Id` 必须回显本次请求的值。
+
+SDK 默认使用进程内 replay cache。多实例部署时，应在 `Config.ReplayProtector` 注入基于 Redis 等共享存储的原子实现；这只负责协议 nonce 防重放，业务仍必须按 `trade_no + notify_type` 幂等。
+
 ## 自定义 HTTPDoer
 
 SDK 使用标准的 `HTTPDoer` 接口，商户可以接入自己的 HTTP client、代理、TLS 配置、连接池、链路追踪、熔断、限流或测试 mock。
@@ -203,7 +207,7 @@ func notifyHandler(client *yopay.Client) http.HandlerFunc {
 
 验签、解密和商户本地幂等处理成功后，回执必须是 HTTP `200 OK` 且 body 为 JSON 对象数值 `{"code":0}`。HTTP `204`、其他 2xx、空 body、非 JSON、JSON 非对象、缺少 `code`、`null`、字符串 `"0"` 或非零 `code` 都会被 YoPay 判定为未确认并重推。
 
-平台最多自动投递 10 次，首次投递也计入；每次投递最长等待 60 秒。重试间隔依次为 1 分钟、2 分钟、10 分钟、30 分钟、1 小时、2 小时、4 小时、6 小时、10 小时。连续未收到成功回执后，平台会停止自动重试并将通知记录标记为失败，商户可在商户后台发起重发。SDK 不替商户处理重复通知，业务仍应以 `trade_no + notify_type` 幂等。
+平台最多自动投递 10 次，首次投递也计入；每次投递最长等待 60 秒。重试间隔依次为 1 分钟、2 分钟、10 分钟、30 分钟、1 小时、2 小时、4 小时、6 小时、10 小时。连续未收到成功回执后，平台会停止自动重试并将通知记录标记为失败，商户可在商户后台发起重发。每次投递会使用新的签名头，密文 body 可以保持不变；SDK 不替商户处理重复通知，业务仍应以 `trade_no + notify_type` 幂等。
 
 ## 示例
 

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -157,9 +158,9 @@ func verifyNotifyMockServer(t *testing.T, client *Client, merchantPrivateKey str
 
 	path := "/sdk/mock/notify"
 	body := buildNotifyBody(t, merchantPublicKey, PayNotify{NotifyType: "payin.success", TradeNo: "SDK-NOTIFY", Status: 2})
-	timestamp := "1783000200"
+	timestamp := strconv.FormatInt(client.now().Unix(), 10)
 	nonce := "integration-notify-nonce"
-	signText := BuildSignText(http.MethodPost, path, client.config.MchID, timestamp, nonce, body)
+	signText := BuildSignText(http.MethodPost, path, client.config.MchID, timestamp, nonce, "integration-notify", body)
 	req, err := http.NewRequest(http.MethodPost, server.URL+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("build notify request failed: %v", err)

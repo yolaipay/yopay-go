@@ -22,9 +22,10 @@ type Config struct {
 	PlatformPublicKey  string
 	MerchantPrivateKey string
 
-	HTTPClient HTTPDoer
-	Logger     Logger
-	Debug      bool
+	HTTPClient      HTTPDoer
+	ReplayProtector ReplayProtector
+	Logger          Logger
+	Debug           bool
 }
 
 func (c Config) withDefaults() Config {
@@ -35,7 +36,16 @@ func (c Config) withDefaults() Config {
 	}
 	c.OpenAPIPrefix = normalizePathPrefix(c.OpenAPIPrefix)
 	if c.HTTPClient == nil {
-		c.HTTPClient = &http.Client{Timeout: defaultHTTPTimeout}
+		c.HTTPClient = &http.Client{
+			Timeout: defaultHTTPTimeout,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				// Signed YoPay headers must never follow a redirect to another origin.
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	if c.ReplayProtector == nil {
+		c.ReplayProtector = newMemoryReplayProtector()
 	}
 	if c.Logger == nil {
 		c.Logger = noopLogger{}
@@ -51,5 +61,14 @@ func normalizePathPrefix(prefix string) string {
 	if !strings.HasPrefix(prefix, "/") {
 		prefix = "/" + prefix
 	}
-	return strings.TrimRight(prefix, "/")
+	parts := make([]string, 0)
+	for _, part := range strings.Split(prefix, "/") {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "/" + strings.Join(parts, "/")
 }
