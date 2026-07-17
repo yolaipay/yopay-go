@@ -2,18 +2,18 @@
 
 YoPay Go SDK 是 Pay Open API 的商户侧 Go SDK。SDK 负责为 Open API 请求签名，加密 Open POST 请求，验签并解密 Open POST 响应，以及处理 YoPay 平台投递到商户 `notify_url` 的加密通知。
 
-仓库地址：`https://git.yolaila.top/SDK/yopay-go.git`
+公开仓库地址：`https://github.com/yolaipay/yopay-go`
 
 安装：
 
 ```bash
-go get git.yolaila.top/SDK/yopay-go
+go get github.com/yolaipay/yopay-go
 ```
 
 导入：
 
 ```go
-import yopay "git.yolaila.top/SDK/yopay-go"
+import yopay "github.com/yolaipay/yopay-go"
 ```
 
 ## 配置

@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	yopay "git.yolaila.top/SDK/yopay-go"
+	yopay "github.com/yolaipay/yopay-go"
 )
 
 func main() {
